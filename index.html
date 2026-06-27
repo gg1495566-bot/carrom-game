@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Modern Carrom Board</title>
+    <style>
+        :root {
+            --board-color: #f3d5b5;
+            --border-color: #5d4037;
+            --text-color: #333;
+            --accent-color: #d32f2f;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            background-color: #2c3e50;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: white;
+            overflow: hidden;
+            touch-action: none;
+        }
+
+        #game-container {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            width: 100%;
+            max-width: 600px;
+            padding: 10px;
+        }
+
+        .header {
+            width: 100%;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+
+        .score-board {
+            background: rgba(0, 0, 0, 0.5);
+            padding: 10px 20px;
+            border-radius: 10px;
+            font-size: 1.2rem;
+            font-weight: bold;
+        }
+
+        canvas {
+            background-color: var(--board-color);
+            border: 15px solid var(--border-color);
+            border-radius: 10px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            max-width: 100%;
+            height: auto;
+            cursor: crosshair;
+        }
+
+        .controls {
+            margin-top: 20px;
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 15px;
+        }
+
+        .slider-container {
+            width: 80%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 5px;
+        }
+
+        input[type=range] {
+            width: 100%;
+            cursor: pointer;
+        }
+
+        .instructions {
+            font-size: 0.9rem;
+            color: #bdc3c7;
+            text-align: center;
+            margin-top: 10px;
+        }
+
+        button {
+            padding: 10px 25px;
+            font-size: 1rem;
+            background-color: var(--accent-color);
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+
+        button:hover {
+            background-color: #b71c1c;
+        }
+
+        #message-overlay {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.8);
+            padding: 20px;
+            border-radius: 10px;
+            text-align: center;
+            display: none;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <div class="header">
+            <div class="score-board">Score: <span id="score">0</span></div>
+            <button id="reset-btn">Reset Game</button>
+        </div>
+
+        <canvas id="carromBoard"></canvas>
+
+        <div id="message-overlay">
+            <h2 id="overlay-title">Game Over!</h2>
+            <p id="overlay-message"></p>
+            <button onclick="resetGame()">Play Again</button>
+        </div>
+
+        <div class="controls">
+            <div class="slider-container">
+                <label for="striker-pos">Position Striker</label>
+                <input type="range" id="striker-pos" min="0" max="100" value="50">
+            </div>
+            <div class="instructions">
+                Drag slider to position. Drag back on striker to aim and shoot.
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('carromBoard');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('score');
+        const strikerPosSlider = document.getElementById('striker-pos');
+        const resetBtn = document.getElementById('reset-btn');
+        const overlay = document.getElementById('message-overlay');
+        const overlayTitle = document.getElementById('overlay-title');
+        const overlayMessage = document.getElementById('overlay-message');
+
+        // Constants
+        const BOARD_SIZE = 600;
+        const POCKET_RADIUS = 35;
+        const FRICTION = 0.985;
+        const WALL_BOUNCE = 0.7;
+        const MIN_SPEED = 0.1;
+
+        // Puck Config
+        const STRIKER_RADIUS = 20;
+        const PUCK_RADIUS = 15;
+        const PUCK_MASS = 1;
+        const STRIKER_MASS = 1.5;
+
+        canvas.width = BOARD_SIZE;
+        canvas.height = BOARD_SIZE;
+
+        let score = 0;
+        let pucks = [];
+        let striker;
+        let isDragging = false;
+        let dragStart = { x: 0, y: 0 };
+        let dragCurrent = { x: 0, y: 0 };
+        let gameState = 'positioning'; // positioning, aiming, moving
+
+        class Puck {
+            constructor(x, y, radius, color, mass, type) {
+                this.x = x;
+                this.y = y;
+                this.radius = radius;
+                this.color = color;
+                this.mass = mass;
+                this.type = type; // 'striker', 'white', 'black', 'queen'
+                this.vx = 0;
+                this.vy = 0;
+                this.inPocket = false;
+            }
+
+            draw() {
+                if (this.inPocket) return;
+                
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = this.color;
+                ctx.fill();
+                
+                // Add some detail
+                ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                
+                // Inner circle for detail
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius * 0.7, 0, Math.PI * 2);
+                ctx.stroke();
+
+                if (this.type === 'striker' && gameState === 'aiming') {
+                    this.drawAimLine();
+                }
+            }
+
+            drawAimLine() {
+                const dx = dragStart.x - dragCurrent.x;
+                const dy = dragStart.y - dragCurrent.y;
+                const angle = Math.atan2(dy, dx);
+                const dist = Math.min(Math.sqrt(dx*dx + dy*dy), 150);
+                
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y);
+                ctx.lineTo(this.x + Math.cos(angle) * dist * 2, this.y + Math.sin(angle) * dist * 2);
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+                ctx.setLineDash([5, 5]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                
+                // Power indicator
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius + 5, 0, Math.PI * 2);
+                ctx.strokeStyle = `rgba(255, 0, 0, ${dist/150})`;
+                ctx.lineWidth = 3;
+                ctx.stroke();
+            }
+
+            update() {
+                if (this.inPocket) return;
+
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Friction
+                this.vx *= FRICTION;
+                this.vy *= FRICTION;
+
+                if (Math.abs(this.vx) < MIN_SPEED) this.vx = 0;
+                if (Math.abs(this.vy) < MIN_SPEED) this.vy = 0;
+
+                // Wall Collisions
+                if (this.x - this.radius < 0) {
+                    this.x = this.radius;
+                    this.vx = -this.vx * WALL_BOUNCE;
+                } else if (this.x + this.radius > BOARD_SIZE) {
+                    this.x = BOARD_SIZE - this.radius;
+                    this.vx = -this.vx * WALL_BOUNCE;
+                }
+
+                if (this.y - this.radius < 0) {
+                    this.y = this.radius;
+                    this.vy = -this.vy * WALL_BOUNCE;
+                } else if (this.y + this.radius > BOARD_SIZE) {
+                    this.y = BOARD_SIZE - this.radius;
+                    this.vy = -this.vy * WALL_BOUNCE;
+                }
+
+                // Pocket Check
+                const pockets = [
+                    {x: 0, y: 0},
+                    {x: BOARD_SIZE, y: 0},
+                    {x: 0, y: BOARD_SIZE},
+                    {x: BOARD_SIZE, y: BOARD_SIZE}
+                ];
+
+                pockets.forEach(p => {
+                    const dist = Math.sqrt((this.x - p.x)**2 + (this.y - p.y)**2);
+                    if (dist < POCKET_RADIUS) {
+                        this.handlePocket();
+                    }
+                });
+            }
+
+            handlePocket() {
+                this.inPocket = true;
+                this.vx = 0;
+                this.vy = 0;
+                
+                if (this.type === 'white') score += 20;
+                else if (this.type === 'black') score += 10;
+                else if (this.type === 'queen') score += 50;
+                else if (this.type === 'striker') {
+                    score = Math.max(0, score - 10);
+                    setTimeout(() => this.resetStriker(), 500);
+                }
+                
+                scoreEl.innerText = score;
+                checkWinCondition();
+            }
+
+            resetStriker() {
+                this.inPocket = false;
+                gameState = 'positioning';
+                this.y = BOARD_SIZE * 0.8;
+                updateStrikerX();
+            }
+        }
+
+        function initGame() {
+            pucks = [];
+            score = 0;
+            scoreEl.innerText = score;
+            overlay.style.display = 'none';
+
+            const centerX = BOARD_SIZE / 2;
+            const centerY = BOARD_SIZE / 2;
+
+            // Queen
+            pucks.push(new Puck(centerX, centerY, PUCK_RADIUS, '#d32f2f', PUCK_MASS, 'queen'));
+
+            // Inner circle (4 White, 4 Black)
+            const angleStep = (Math.PI * 2) / 8;
+            const dist = PUCK_RADIUS * 2.1;
+
+            for (let i = 0; i < 8; i++) {
+                const angle = i * angleStep;
+                const x = centerX + Math.cos(angle) * dist;
+                const y = centerY + Math.sin(angle) * dist;
+                const color = i % 2 === 0 ? '#fff' : '#333';
+                const type = i % 2 === 0 ? 'white' : 'black';
+                pucks.push(new Puck(x, y, PUCK_RADIUS, color, PUCK_MASS, type));
+            }
+
+            // Striker
+            striker = new Puck(centerX, BOARD_SIZE * 0.8, STRIKER_RADIUS, '#1976d2', STRIKER_MASS, 'striker');
+            gameState = 'positioning';
+            updateStrikerX();
+        }
+
+        function updateStrikerX() {
+            if (gameState === 'positioning') {
+                const margin = 50;
+                const range = BOARD_SIZE - 2 * margin;
+                striker.x = margin + (strikerPosSlider.value / 100) * range;
+            }
+        }
+
+        strikerPosSlider.addEventListener('input', updateStrikerX);
+
+        // Physics: Elastic Collision
+        function resolveCollision(p1, p2) {
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+
+            if (distance < p1.radius + p2.radius) {
+                // Prevent overlapping
+                const overlap = p1.radius + p2.radius - distance;
+                const nx = dx / distance;
+                const ny = dy / distance;
+                
+                p1.x -= nx * overlap / 2;
+                p1.y -= ny * overlap / 2;
+                p2.x += nx * overlap / 2;
+                p2.y += ny * overlap / 2;
+
+                // Normal velocity
+                const v1n = p1.vx * nx + p1.vy * ny;
+                const v2n = p2.vx * nx + p2.vy * ny;
+
+                // 1D elastic collision formula
+                const m1 = p1.mass;
+                const m2 = p2.mass;
+
+                const newV1n = (v1n * (m1 - m2) + 2 * m2 * v2n) / (m1 + m2);
+                const newV2n = (v2n * (m2 - m1) + 2 * m1 * v1n) / (m1 + m2);
+
+                p1.vx += (newV1n - v1n) * nx;
+                p1.vy += (newV1n - v1n) * ny;
+                p2.vx += (newV2n - v2n) * nx;
+                p2.vy += (newV2n - v2n) * ny;
+            }
+        }
+
+        // Input Handling
+        canvas.addEventListener('mousedown', startDrag);
+        canvas.addEventListener('mousemove', drag);
+        window.addEventListener('mouseup', endDrag);
+
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            const touch = e.touches[0];
+            startDrag(touch);
+        }, { passive: false });
+
+        canvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            const touch = e.touches[0];
+            drag(touch);
+        }, { passive: false });
+
+        window.addEventListener('touchend', endDrag);
+
+        function getMousePos(e) {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            return {
+                x: (e.clientX - rect.left) * scaleX,
+                y: (e.clientY - rect.top) * scaleY
+            };
+        }
+
+        function startDrag(e) {
+            if (gameState !== 'positioning') return;
+            const pos = getMousePos(e);
+            const dist = Math.sqrt((pos.x - striker.x)**2 + (pos.y - striker.y)**2);
+            
+            if (dist < striker.radius * 2) {
+                isDragging = true;
+                dragStart = pos;
+                dragCurrent = pos;
+                gameState = 'aiming';
+            }
+        }
+
+        function drag(e) {
+            if (!isDragging) return;
+            dragCurrent = getMousePos(e);
+        }
+
+        function endDrag() {
+            if (!isDragging) return;
+            isDragging = false;
+            
+            const dx = dragStart.x - dragCurrent.x;
+            const dy = dragStart.y - dragCurrent.y;
+            const dist = Math.sqrt(dx*dx + dy*dy);
+            
+            if (dist > 5) {
+                const angle = Math.atan2(dy, dx);
+                const power = Math.min(dist / 10, 15);
+                striker.vx = Math.cos(angle) * power;
+                striker.vy = Math.sin(angle) * power;
+                gameState = 'moving';
+            } else {
+                gameState = 'positioning';
+            }
+        }
+
+        function checkWinCondition() {
+            const remaining = pucks.filter(p => !p.inPocket);
+            if (remaining.length === 0) {
+                overlayTitle.innerText = "Congratulations!";
+                overlayMessage.innerText = `You cleared the board with ${score} points!`;
+                overlay.style.display = 'block';
+            }
+        }
+
+        function drawBoard() {
+            // Main board background
+            ctx.fillStyle = '#f3d5b5';
+            ctx.fillRect(0, 0, BOARD_SIZE, BOARD_SIZE);
+
+            // Pockets
+            ctx.fillStyle = '#1a1a1a';
+            [
+                [0, 0], [BOARD_SIZE, 0], [0, BOARD_SIZE], [BOARD_SIZE, BOARD_SIZE]
+            ].forEach(p => {
+                ctx.beginPath();
+                ctx.arc(p[0], p[1], POCKET_RADIUS, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            // Center Design
+            ctx.strokeStyle = '#5d4037';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(BOARD_SIZE/2, BOARD_SIZE/2, PUCK_RADIUS * 2.5, 0, Math.PI * 2);
+            ctx.stroke();
+            
+            ctx.beginPath();
+            ctx.arc(BOARD_SIZE/2, BOARD_SIZE/2, PUCK_RADIUS * 0.8, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Baselines
+            ctx.lineWidth = 1;
+            const margin = 50;
+            const baselineY = BOARD_SIZE * 0.8;
+            
+            // Bottom baseline
+            ctx.beginPath();
+            ctx.moveTo(margin, baselineY - 25);
+            ctx.lineTo(BOARD_SIZE - margin, baselineY - 25);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(margin, baselineY + 25);
+            ctx.lineTo(BOARD_SIZE - margin, baselineY + 25);
+            ctx.stroke();
+            
+            // Baseline circles
+            ctx.beginPath();
+            ctx.arc(margin, baselineY, 20, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(BOARD_SIZE - margin, baselineY, 20, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+
+        function gameLoop() {
+            ctx.clearRect(0, 0, BOARD_SIZE, BOARD_SIZE);
+            drawBoard();
+
+            const allPucks = [...pucks, striker];
+            
+            // Update physics
+            allPucks.forEach(p => p.update());
+
+            // Check collisions
+            for (let i = 0; i < allPucks.length; i++) {
+                for (let j = i + 1; j < allPucks.length; j++) {
+                    if (!allPucks[i].inPocket && !allPucks[j].inPocket) {
+                        resolveCollision(allPucks[i], allPucks[j]);
+                    }
+                }
+            }
+
+            // Draw pucks
+            allPucks.forEach(p => p.draw());
+
+            // Check if everything stopped
+            if (gameState === 'moving') {
+                const isMoving = allPucks.some(p => Math.abs(p.vx) > 0 || Math.abs(p.vy) > 0);
+                if (!isMoving) {
+                    gameState = 'positioning';
+                    if (striker.inPocket) {
+                        striker.resetStriker();
+                    }
+                }
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        resetBtn.addEventListener('click', initGame);
+        window.resetGame = initGame;
+
+        initGame();
+        gameLoop();
+    </script>
+</body>
+</html>
